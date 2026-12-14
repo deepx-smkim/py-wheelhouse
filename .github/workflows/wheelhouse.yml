@@ -1,14 +1,10 @@
 name: wheelhouse
 
-# requirements.txt의 패키지와 그 의존성을 wheel로 만들어 Release에 올린다.
-# 묶음만으로 PyPI 없이 설치되는지 이 러너에서 먼저 확인한다.
+# requirements.txt의 패키지와 그 의존성을 Python 버전별 wheel로 만들어 Release 하나에 올린다.
+# 묶음만으로 PyPI 없이 설치되는지 버전마다 러너에서 먼저 확인한다.
 
 on:
   workflow_dispatch:
-    inputs:
-      python-version:
-        description: "대상 PC의 Python 버전"
-        default: "3.15"
   push:
     branches: [master]
     paths: [requirements.txt, .github/workflows/wheelhouse.yml]
@@ -17,16 +13,18 @@ permissions:
   contents: write
 
 jobs:
-  windows:
+  build:
     runs-on: windows-latest
-    env:
-      PYV: ${{ inputs.python-version || '3.15' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ env.PYV }}
+          python-version: ${{ matrix.python }}
 
       - name: Build wheels
         shell: pwsh
@@ -52,16 +50,33 @@ jobs:
         id: pkg
         shell: pwsh
         run: |
-          $name = "wheelhouse-py$($env:PYV -replace '\.', '')-win_amd64.zip"
+          $name = "wheelhouse-py$('${{ matrix.python }}' -replace '\.', '')-win_amd64.zip"
           Compress-Archive -Path wheelhouse\* -DestinationPath $name
           "zip=$name" >> $env:GITHUB_OUTPUT
           Get-Item $name | Select-Object Name, Length
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheelhouse-py${{ matrix.python }}
+          path: ${{ steps.pkg.outputs.zip }}
+
+  release:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheelhouse-py*
+          merge-multiple: true
+          path: dist
+
       - name: Publish release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "wheelhouse-${{ github.run_number }}"
-          gh release create $tag "${{ steps.pkg.outputs.zip }}" --target "${{ github.sha }}" `
-            --title $tag --notes "Python $env:PYV, win_amd64. requirements.lock.txt in the zip lists the versions."
+          ls -l dist
+          if ! ls dist/*.zip >/dev/null 2>&1; then echo "no wheelhouse built"; exit 1; fi
+          tag="wheelhouse-${{ github.run_number }}"
+          gh release create "$tag" dist/*.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" \
+            --title "$tag" --notes "win_amd64 wheelhouse per Python version. requirements.lock.txt in each zip lists the versions."
