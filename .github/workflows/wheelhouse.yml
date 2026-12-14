@@ -1,0 +1,67 @@
+name: wheelhouse
+
+# requirements.txt의 패키지와 그 의존성을 wheel로 만들어 Release에 올린다.
+# 묶음만으로 PyPI 없이 설치되는지 이 러너에서 먼저 확인한다.
+
+on:
+  workflow_dispatch:
+    inputs:
+      python-version:
+        description: "대상 PC의 Python 버전"
+        default: "3.15"
+  push:
+    branches: [main]
+    paths: [requirements.txt, .github/workflows/wheelhouse.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      PYV: ${{ inputs.python-version || '3.15' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYV }}
+
+      - name: Build wheels
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          # sdist만 있는 패키지도 여기서 wheel로 만들어 둔다
+          python -m pip wheel -r requirements.txt -w wheelhouse
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Install offline and import
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP\offline"
+          $py = "$env:RUNNER_TEMP\offline\Scripts\python.exe"
+          & $py -m pip install --no-index --find-links wheelhouse -r requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $py -c "import fastapi, uvicorn, websockets, desktop_notifier, claude_agent_sdk; from mcp.server import MCPServer; print('imports ok')"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $py -m pip freeze | Out-File -Encoding utf8 wheelhouse\requirements.lock.txt
+          Get-Content wheelhouse\requirements.lock.txt
+
+      - name: Package
+        id: pkg
+        shell: pwsh
+        run: |
+          $name = "wheelhouse-py$($env:PYV -replace '\.', '')-win_amd64.zip"
+          Compress-Archive -Path wheelhouse\* -DestinationPath $name
+          "zip=$name" >> $env:GITHUB_OUTPUT
+          Get-Item $name | Select-Object Name, Length
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "wheelhouse-${{ github.run_number }}"
+          gh release create $tag "${{ steps.pkg.outputs.zip }}" --target "${{ github.sha }}" `
+            --title $tag --notes "Python $env:PYV, win_amd64. requirements.lock.txt in the zip lists the versions."
