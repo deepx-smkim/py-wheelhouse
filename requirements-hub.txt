@@ -1,9 +1,6 @@
 fastapi
 uvicorn[standard]
 mcp>=2
-websockets>=14
-claude-agent-sdk
-desktop-notifier
 pip
 setuptools>=68
 wheel

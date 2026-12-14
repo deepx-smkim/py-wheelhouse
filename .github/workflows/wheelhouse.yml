@@ -1,24 +1,33 @@
 name: wheelhouse
 
-# requirements.txt의 패키지와 그 의존성을 Python 버전별 wheel로 만들어 Release 하나에 올린다.
-# 묶음만으로 PyPI 없이 설치되는지 버전마다 러너에서 먼저 확인한다.
+# requirements-<target>.txt의 패키지와 그 의존성을 OS와 Python 버전별 wheel 묶음으로 만들어 Release 하나에 올린다.
+#   target local: agent-hub (세션을 등록하는 PC)
+#   target hub:   agent-hub server
+# 묶음만으로 PyPI 없이 설치되고 import되는지 러너에서 먼저 확인한다.
 
 on:
   workflow_dispatch:
   push:
     branches: [master]
-    paths: [requirements.txt, .github/workflows/wheelhouse.yml]
+    paths: [requirements-*.txt, .github/workflows/wheelhouse.yml]
 
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [windows-latest, ubuntu-latest]
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        target: [local, hub]
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      REQ: requirements-${{ matrix.target }}.txt
     steps:
       - uses: actions/checkout@v4
 
@@ -27,37 +36,40 @@ jobs:
           python-version: ${{ matrix.python }}
 
       - name: Build wheels
-        shell: pwsh
         run: |
           python -m pip install --upgrade pip
           # sdist만 있는 패키지도 여기서 wheel로 만들어 둔다
-          python -m pip wheel -r requirements.txt -w wheelhouse
+          python -m pip wheel -r $env:REQ -w wheelhouse
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Install offline and import
-        shell: pwsh
         run: |
-          python -m venv "$env:RUNNER_TEMP\offline"
-          $py = "$env:RUNNER_TEMP\offline\Scripts\python.exe"
-          & $py -m pip install --no-index --find-links wheelhouse -r requirements.txt
+          python -m venv offline
+          $py = if ($IsWindows) { "offline/Scripts/python.exe" } else { "offline/bin/python" }
+          & $py -m pip install --no-index --find-links wheelhouse -r $env:REQ
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $py -c "import fastapi, uvicorn, websockets, desktop_notifier, claude_agent_sdk; from mcp.server import MCPServer; print('imports ok')"
+          $check = if ('${{ matrix.target }}' -eq 'local') {
+            "import fastapi, uvicorn, websockets, desktop_notifier, claude_agent_sdk"
+          } else {
+            "import fastapi, uvicorn; from mcp.server import MCPServer"
+          }
+          & $py -c "$check; print('imports ok')"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $py -m pip freeze | Out-File -Encoding utf8 wheelhouse\requirements.lock.txt
-          Get-Content wheelhouse\requirements.lock.txt
+          & $py -m pip freeze | Out-File -Encoding utf8 wheelhouse/requirements.lock.txt
+          Get-Content wheelhouse/requirements.lock.txt
 
       - name: Package
         id: pkg
-        shell: pwsh
         run: |
-          $name = "wheelhouse-py$('${{ matrix.python }}' -replace '\.', '')-win_amd64.zip"
-          Compress-Archive -Path wheelhouse\* -DestinationPath $name
+          $plat = if ($IsWindows) { "win_amd64" } else { "linux_x86_64" }
+          $name = "wheelhouse-${{ matrix.target }}-py$('${{ matrix.python }}' -replace '\.', '')-$plat.zip"
+          Compress-Archive -Path wheelhouse/* -DestinationPath $name
           "zip=$name" >> $env:GITHUB_OUTPUT
           Get-Item $name | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wheelhouse-py${{ matrix.python }}
+          name: ${{ steps.pkg.outputs.zip }}
           path: ${{ steps.pkg.outputs.zip }}
 
   release:
@@ -67,7 +79,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: wheelhouse-py*
+          pattern: wheelhouse-*
           merge-multiple: true
           path: dist
 
@@ -79,4 +91,4 @@ jobs:
           if ! ls dist/*.zip >/dev/null 2>&1; then echo "no wheelhouse built"; exit 1; fi
           tag="wheelhouse-${{ github.run_number }}"
           gh release create "$tag" dist/*.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" \
-            --title "$tag" --notes "win_amd64 wheelhouse per Python version. requirements.lock.txt in each zip lists the versions."
+            --title "$tag" --notes "Wheelhouses per target (local, hub), Python version and OS. requirements.lock.txt in each zip lists the versions."
