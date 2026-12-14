@@ -10,7 +10,7 @@ on:
         description: "대상 PC의 Python 버전"
         default: "3.15"
   push:
-    branches: [main]
+    branches: [master]
     paths: [requirements.txt, .github/workflows/wheelhouse.yml]
 
 permissions:
